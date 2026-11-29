@@ -15,16 +15,27 @@ import {
 import { FM3_PARAMS_BY_FAMILY } from '../../gen3/fm3/index.js';
 import { FM9_PARAMS_BY_FAMILY } from '../../gen3/fm9/index.js';
 import { PARAMS_BY_FAMILY as AXE3_PARAMS_BY_FAMILY } from '../../gen3/axe-fx-iii/index.js';
+import { FM3_ENUM_OVERRIDES } from '../../gen3/fm3/index.js';
+import { FM9_ENUM_OVERRIDES } from '../../gen3/fm9/index.js';
+import { AXE3_ENUM_OVERRIDES } from '../../gen3/axe-fx-iii/index.js';
 
 /** Gen-3 grid devices with block visuals, by profile key. */
 export type Gen3VisualModel = 'axe3' | 'fm3' | 'fm9';
 
 type Catalog = Readonly<Record<string, readonly VisualCatalogParam[]>>;
+type EnumTables = Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
 
 const CATALOGS: Readonly<Record<Gen3VisualModel, Catalog>> = {
   axe3: AXE3_PARAMS_BY_FAMILY as unknown as Catalog,
   fm3: FM3_PARAMS_BY_FAMILY as unknown as Catalog,
   fm9: FM9_PARAMS_BY_FAMILY as unknown as Catalog,
+};
+
+/** Each device's own enum labels (family → paramId → labels), the source of the EQ shape / slope tables. */
+const ENUMS: Readonly<Record<Gen3VisualModel, EnumTables>> = {
+  axe3: AXE3_ENUM_OVERRIDES,
+  fm3: FM3_ENUM_OVERRIDES,
+  fm9: FM9_ENUM_OVERRIDES,
 };
 
 /** SysEx model byte → visual model key (0x10 Axe-Fx III, 0x11 FM3, 0x12 FM9). */
@@ -46,8 +57,9 @@ export function hasBlockVisuals(model: Gen3VisualModel | number | string): boole
  * paramId. `presentParamIds` (optional) restricts roles to the params present for the block (e.g.
  * the ids a server serves); without it every catalog param counts — which is how a block with no
  * layout (DELAY) still gets its visual. `opts.layoutParamIds` strictly narrows every visual to the
- * current layout variant's controls (see `resolveBlockVisuals`).
- * Unknown model/family → `[]`.
+ * current layout variant's controls (see `resolveBlockVisuals`). EQ band shapes / slope tables come from
+ * the device's own enum labels, which this binding supplies by default (an explicit `opts.enumLabels`
+ * wins). Unknown model/family → `[]`.
  */
 export function blockVisuals(
   model: Gen3VisualModel | number | string,
@@ -57,5 +69,7 @@ export function blockVisuals(
 ): BlockVisual[] {
   const key = gen3VisualModel(model);
   if (!key) return [];
-  return resolveBlockVisuals(CATALOGS[key][family], family, presentParamIds, opts);
+  const enums = ENUMS[key][family];
+  const enumLabels = opts.enumLabels ?? ((paramId: number) => enums?.[String(paramId)]);
+  return resolveBlockVisuals(CATALOGS[key][family], family, presentParamIds, { ...opts, enumLabels });
 }

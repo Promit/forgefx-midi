@@ -115,6 +115,8 @@ import { runVisualsTests, VISUALS_CASE_COUNT } from './visuals.test.js';
 import { runEditorLayoutFamiliesTests, EDITOR_LAYOUT_FAMILIES_CASE_COUNT } from './editorLayouts-families.test.js';
 import { runCrossBlockEffectIdTests, CROSSBLOCK_EFFECTID_CASE_COUNT } from './gen3/crossblock-effectid.test.js';
 import { runGenEditorLayoutsTests, GEN_EDITOR_LAYOUTS_CASE_COUNT } from './scripts/gen-editor-layouts.test.js';
+import { runEditorGeometryEmitTests, EDITOR_GEOMETRY_EMIT_CASE_COUNT } from './editor-geometry-emit.test.js';
+import { runEditorGeometryTests, EDITOR_GEOMETRY_CASE_COUNT } from './editor-geometry.test.js';
 import { runFamiliesTests, FAMILIES_CASE_COUNT } from './convert/families.test.js';
 import { runGen3AdapterTests, GEN3_ADAPTER_CASE_COUNT } from './convert/gen3-adapter.test.js';
 import { runShallowAdaptersTests, SHALLOW_ADAPTERS_CASE_COUNT } from './convert/adapters-shallow.test.js';
@@ -127,12 +129,14 @@ import { runEnumParamsTests, ENUM_PARAMS_CASE_COUNT } from './convert/enum-param
 import { runSerialCloseTests, SERIAL_CLOSE_CASE_COUNT } from './shared/serial-close.test.js';
 import { runEditorLayoutPageControlsTests, EDITOR_LAYOUT_PAGE_CONTROLS_CASE_COUNT } from './editorLayouts-page-controls.test.js';
 import { runGenLayoutPageControlsTests, GEN_LAYOUT_PAGE_CONTROLS_CASE_COUNT } from './scripts/gen-editor-layouts-page-controls.test.js';
+import { runLayoutsReportTests, LAYOUTS_REPORT_CASE_COUNT } from './scripts/layouts-report.test.js';
 import { runGridGuardTests, GRID_GUARD_CASE_COUNT } from './gen3/presetbody-grid-guard.test.js';
 import { runLiveGridShuntTests, LIVE_GRID_SHUNT_CASE_COUNT } from './gen3/live-grid-shunt.test.js';
 import { runTaperDecodeTests, TAPER_DECODE_CASE_COUNT } from './gen3/taper-decode.test.js';
 import { runParamsRangesAgreeTests, PARAMS_RANGES_AGREE_CASE_COUNT } from './gen3/params-ranges-agree.test.js';
 import { runEnumOverlayDeviceTruthTests, ENUM_OVERLAY_DEVICE_TRUTH_CASE_COUNT } from './gen3/enum-overlay-device-truth.test.js';
 import { runBlockStateTests, BLOCK_STATE_CASE_COUNT } from './gen3/block-state.test.js';
+import { runMetronomeCatalogTests, METRONOME_CATALOG_CASE_COUNT } from './gen3/metronome-catalog.test.js';
 import { runSharedSeptetStreamTests, SHARED_SEPTETSTREAM_CASE_COUNT } from './shared/septetstream.test.js';
 import { runSharedPollTimingTests, SHARED_POLLTIMING_CASE_COUNT } from './shared/polltiming.test.js';
 import { runGen3VisualDataTests, GEN3_VISUALDATA_CASE_COUNT } from './gen3/visualdata.test.js';
@@ -268,10 +272,12 @@ const tests: Array<{ name: string; run: () => void | Promise<void> }> = [
   { name: `cache/share (${SHARE_CASE_COUNT} cases, sanitizer + fact hash goldens)`, run: runShare },
   { name: `cache/spot-check (${SPOT_CHECK_CASE_COUNT} cases, target selection + read-only runner)`, run: runSpotCheckSuite },
   { name: `editorLayouts (${EDITOR_LAYOUTS_CASE_COUNT} devices)`, run: runEditorLayoutsTests },
-  { name: `visuals (${VISUALS_CASE_COUNT} cases: per-device role ids, required roles, strict layout narrowing, COMP/GATE/TREMOLO variants, CONTROLLERS, DELAY without layout, graph-slot keys, AMP Input/Output EQ)`, run: runVisualsTests },
+  { name: `visuals (${VISUALS_CASE_COUNT} cases: per-device role ids, required roles, strict layout narrowing, COMP/GATE/TREMOLO variants, CONTROLLERS, DELAY without layout, graph-slot keys, AMP Input/Output EQ, FUZZ (Drive) Graphic EQ, GEQ centres, EQ type/slope tables, speaker impedance, DynaCab slot pair)`, run: runVisualsTests },
   { name: `editorLayouts/families (${EDITOR_LAYOUT_FAMILIES_CASE_COUNT} cases)`, run: runEditorLayoutFamiliesTests },
   { name: `gen3/crossblock-effectid (${CROSSBLOCK_EFFECTID_CASE_COUNT} cases)`, run: runCrossBlockEffectIdTests },
   { name: `scripts/gen-editor-layouts (${GEN_EDITOR_LAYOUTS_CASE_COUNT} cases)`, run: runGenEditorLayoutsTests },
+  { name: `editor-geometry-emit (${EDITOR_GEOMETRY_EMIT_CASE_COUNT} cases)`, run: runEditorGeometryEmitTests },
+  { name: `editor-geometry (${EDITOR_GEOMETRY_CASE_COUNT} cases: AMP rects, side region, purity, sweep, synthetic slots)`, run: runEditorGeometryTests },
   { name: `convert/families (${FAMILIES_CASE_COUNT} cases)`, run: runFamiliesTests },
   { name: `convert/gen3-adapter (${GEN3_ADAPTER_CASE_COUNT} preset goldens)`, run: runGen3AdapterTests },
   { name: `convert/adapters-shallow (${SHALLOW_ADAPTERS_CASE_COUNT} adapters)`, run: runShallowAdaptersTests },
@@ -285,10 +291,12 @@ const tests: Array<{ name: string; run: () => void | Promise<void> }> = [
   { name: `shared/serial-close (${SERIAL_CLOSE_CASE_COUNT} cases)`, run: runSerialCloseTests },
   { name: `editorLayouts/page controls (${EDITOR_LAYOUT_PAGE_CONTROLS_CASE_COUNT} cases)`, run: runEditorLayoutPageControlsTests },
   { name: `scripts/gen-editor-layouts page controls (${GEN_LAYOUT_PAGE_CONTROLS_CASE_COUNT} cases)`, run: runGenLayoutPageControlsTests },
+  { name: `scripts/layouts-report (${LAYOUTS_REPORT_CASE_COUNT} cases: FM3 AMP selection, geometry, markdown, SVG)`, run: runLayoutsReportTests },
   { name: `gen3/presetbody-grid-guard (${GRID_GUARD_CASE_COUNT} cases)`, run: runGridGuardTests },
   { name: `gen3/live-grid-shunt (${LIVE_GRID_SHUNT_CASE_COUNT} cases)`, run: runLiveGridShuntTests },
   { name: `gen3/taper-decode (${TAPER_DECODE_CASE_COUNT} cases)`, run: runTaperDecodeTests },
   { name: `gen3/block-state (${BLOCK_STATE_CASE_COUNT} cases: Scene Ignore + Bypass Mode per model)`, run: runBlockStateTests },
+  { name: `gen3/metronome-catalog (${METRONOME_CATALOG_CASE_COUNT} cases: GLOBAL toggle/levels + CONTROLLERS tempo rows per model)`, run: runMetronomeCatalogTests },
   { name: `shared/septetStream (${SHARED_SEPTETSTREAM_CASE_COUNT} cases)`, run: runSharedSeptetStreamTests },
   { name: `shared/pollTiming (${SHARED_POLLTIMING_CASE_COUNT} cases)`, run: runSharedPollTimingTests },
   { name: `gen3/visualData (${GEN3_VISUALDATA_CASE_COUNT} cases)`, run: runGen3VisualDataTests },

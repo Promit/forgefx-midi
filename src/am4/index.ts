@@ -305,6 +305,8 @@ export {
 // keyed by catalog family; paramId joins the editor parameterName to the AM4
 // cache-id resolver. See src/editorLayouts.ts.
 export { AM4_LAYOUTS } from './editorLayouts.generated.js';
+export { AM4_EDITOR_GEOMETRY } from './editorGeometry.generated.js';
+export * from '../editorGeometry.js';
 export {
   normalizeWidget,
   EDITOR_WIDGET_KINDS,
@@ -316,6 +318,7 @@ export {
   type EditorLayoutRow,
   type EditorLayoutControl,
   type EditorControlPlacement,
+  type EditorControlSpan,
   type EditorCrossBlockRef,
   type EditorCrossToken,
   type EditorWidgetKind,

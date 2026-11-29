@@ -90,10 +90,10 @@ const cases: Array<[string, () => void]> = [
     same(p.pageControls, [
       {
         label: 'Tracking\nMode', paramName: 'BLK_MODE', paramId: 41, widget: 'dropdown', rawWidget: 'dropdown1Tight',
-        placement: { positionExact: '196,230' }, fw: { gtet: '11,01' },
+        placement: { positionExact: '196,230' }, fw: { gtet: '11,01' }, ord: 0,
       },
-      { label: 'VOICE 1', paramName: null, paramId: null, widget: 'label', rawWidget: 'sectionLabel', placement: { positionExact: '305,29' } },
-      { label: 'X', paramName: 'BLK_GONE', paramId: null, widget: 'knob', rawWidget: 'knobMini', placement: { offsetX: 3, offsetY: -4 } },
+      { label: 'VOICE 1', paramName: null, paramId: null, widget: 'label', rawWidget: 'sectionLabel', placement: { positionExact: '305,29' }, ord: 1 },
+      { label: 'X', paramName: 'BLK_GONE', paramId: null, widget: 'knob', rawWidget: 'knobMini', placement: { offsetX: 3, offsetY: -4 }, ord: 2 },
     ], 'page-level controls');
     // the same element in a row yields the same control
     const [row] = pagesOf(`<Page name="P"><Parameters><Row>${MODE}</Row></Parameters></Page>`);

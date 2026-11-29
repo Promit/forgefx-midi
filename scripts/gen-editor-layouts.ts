@@ -21,11 +21,10 @@
  * SOURCES USED (path-free provenance, baked into each output header):
  *   - Axe-Fx III : Axe-Edit III config (firmware ceiling 32.05)
  *   - FM9        : FM9-Edit config       (firmware ceiling 11.00)
- *   - AM4        : AM4-Edit (mac) config
  *   - FM3        : FM3-Edit config       (firmware ceiling 12.00)
- *                  Fallback: when no model-17 XML is present under the source
- *                  root, FM3 is MIGRATED from the prior generated data and
- *                  re-emitted in the v2 shape (idempotent re-serialisation).
+ *   - AM4        : AM4-Edit config
+ *   The candidate directory per model is picked by content (highest
+ *   `__amp_layout_vNNpMM` file), never by its path.
  *
  * Amp layouts are firmware-versioned (`__amp_layout*.xml`). All historical
  * variants are kept under the DISTORT family; exactly one is `pinned` to the
@@ -41,12 +40,25 @@ import {
   EDITOR_WIDGET_KINDS,
   type DeviceEditorLayouts,
   type EditorBlockLayout,
+  type EditorControlVisibility,
   type EditorLayoutVariant,
   type EditorLayoutPage,
+  type EditorPageFixed,
+  type EditorPageGrid,
+  type EditorPageTemplate,
   type EditorLayoutRow,
   type EditorLayoutControl,
   type EditorFwRange,
+  type EditorWidgetSize,
 } from '../src/editorLayouts.js';
+import {
+  EDITOR_GEOMETRY_SCHEMA,
+  layoutDigest,
+  type EditorDeviceGeometry,
+  type EditorFootprintKind,
+  type EditorRect,
+  type EditorWidgetFootprint,
+} from '../src/editorGeometry.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -180,7 +192,7 @@ export function parseXml(text: string): XmlNode {
   return root;
 }
 
-function findAll(node: XmlNode, tag: string, out: XmlNode[] = []): XmlNode[] {
+export function findAll(node: XmlNode, tag: string, out: XmlNode[] = []): XmlNode[] {
   for (const c of node.children) {
     if (c.tag === tag) out.push(c);
     findAll(c, tag, out);
@@ -197,13 +209,13 @@ function firstChild(node: XmlNode, tag: string): XmlNode | undefined {
 export type Resolver = (paramName: string, editorBlockHint: string) => { paramId: number | null; family: string | null };
 
 /** A device's name resolver plus the catalog family symbols it knows. */
-interface ParamCatalog {
+export interface ParamCatalog {
   resolve: Resolver;
   /** Catalog family symbols (empty when the catalog carries no families, e.g. AM4). */
   families: ReadonlySet<string>;
 }
 
-async function gen3Catalog(paramsModule: string, arrayExport: string): Promise<ParamCatalog> {
+export async function gen3Catalog(paramsModule: string, arrayExport: string): Promise<ParamCatalog> {
   const mod: any = await import(paramsModule);
   const arr: Array<{ name: string; paramId: number; family: string }> = mod[arrayExport];
   const byName = new Map<string, { paramId: number; family: string }>();
@@ -215,7 +227,7 @@ async function gen3Catalog(paramsModule: string, arrayExport: string): Promise<P
   return { resolve, families: new Set(arr.map((p) => p.family)) };
 }
 
-async function am4Catalog(): Promise<ParamCatalog> {
+export async function am4Catalog(): Promise<ParamCatalog> {
   return { resolve: await am4Resolver(), families: new Set() };
 }
 
@@ -244,14 +256,277 @@ async function am4Resolver(): Promise<Resolver> {
 // --------------------------------------------------------------------------
 // XML -> v2 structures.
 // --------------------------------------------------------------------------
-function fwFrom(attrs: Record<string, string>): EditorFwRange | undefined {
+export function fwFrom(attrs: Record<string, string>): EditorFwRange | undefined {
   const fw: EditorFwRange = {};
   if (attrs.version_gtet) fw.gtet = attrs.version_gtet;
   if (attrs.version_lt) fw.lt = attrs.version_lt;
   return fw.gtet || fw.lt ? fw : undefined;
 }
 
-function buildControl(ec: XmlNode, resolve: Resolver, editorBlock: string): EditorLayoutControl {
+/** A numeric attribute as an integer, or undefined when it is absent OR empty: `col=""` is an absent
+ *  attribute, not a zero (F-10 — `Number('')` silently made every such control start at column 0). */
+export const intAttr = (v: string | undefined): number | undefined => (v !== undefined && /^-?\d+$/.test(v) ? Number(v) : undefined);
+
+// --------------------------------------------------------------------------
+// Editor metrics: the page grids (`PageLayout`) and the control widgets' geometry.
+// --------------------------------------------------------------------------
+
+/** The pixel pitch assumed when a page names no known template: the editor's own parameter grid (85x180). */
+export const DEFAULT_PITCH_PX: Readonly<{ dx: number; dy: number }> = { dx: 85, dy: 180 };
+
+/** One `PageLayout` of the editor's components config: the page grid, its mixer column and the fixed anchors. */
+export interface PageLayoutDef {
+  parameters: EditorPageGrid;
+  mixer?: EditorPageGrid;
+  fixed?: EditorPageFixed;
+}
+
+/** The editor's metric tables, read from `__components.xml`. Lookups are BY NAME only. */
+export interface EditorMetrics {
+  /** `PageLayout` name -> grid / mixer / fixed anchors. */
+  pages: ReadonlyMap<string, PageLayoutDef>;
+  /** Control widget token (`EditorControl`'s `type`) -> its px size. First-wins anywhere in the file. This is
+   *  the table the frozen `size` field (T6) keeps using. */
+  widgets: ReadonlyMap<string, Readonly<{ w: number; h: number }>>;
+  /** Widget token -> footprint read from the `GenericControls` DIRECT children only (WP10 geometry). */
+  footprints: ReadonlyMap<string, EditorWidgetFootprint>;
+  /** The editor canvas (`EffectEditorSkin/Widget@name="param_field_stroke"`), in px. */
+  canvas?: EditorRect;
+  /** The mixer divider (`EffectEditorSkin/Widget@name="mixerDivider"`), relative to `mixerX`. */
+  mixerDivider?: EditorRect;
+}
+
+/** A px rectangle from a widget's `bounds` attribute (x,y,w,h), or undefined. */
+export function boundsRect(a: Record<string, string>): EditorRect | undefined {
+  const b = (a.bounds ?? '').split(',').map((s) => s.trim());
+  if (b.length !== 4) return undefined;
+  const x = intAttr(b[0]);
+  const y = intAttr(b[1]);
+  const w = intAttr(b[2]);
+  const h = intAttr(b[3]);
+  return x !== undefined && y !== undefined && w !== undefined && h !== undefined ? { x, y, w, h } : undefined;
+}
+
+/** Buttons the editor fixes on the page frame (no column; anchor comes from the PageLayout). */
+const FIXED_BUTTON_TOKENS: ReadonlySet<string> = new Set(['btnBypass', 'btnIgnoreScene', 'btnKillDry']);
+
+/** Footprint kind of a direct `GenericControls` widget token. */
+function footprintKind(token: string): EditorFootprintKind {
+  if (token === 'sectionLabel') return 'sectionLabel';
+  if (token === 'labelSeperator' || token.startsWith('seperator') || token.startsWith('separator')) return 'separator';
+  if (FIXED_BUTTON_TOKENS.has(token)) return 'fixedButton';
+  if (token.startsWith('hslider')) return 'slider';
+  return normalizeWidget(token);
+}
+
+/** Widget-table orientation: the explicit `vertical` flag, a meter's `mode`, else a wide footprint. */
+function footprintOrientation(a: Record<string, string>, w: number, h: number): 'vertical' | 'horizontal' | undefined {
+  if (a.vertical === 'true') return 'vertical';
+  if (a.vertical === 'false') return 'horizontal';
+  if (a.mode === 'vertical' || a.mode === 'horizontal') return a.mode;
+  return w > h ? 'horizontal' : undefined;
+}
+
+/**
+ * The px size of a `GenericControls` direct-child widget, or of the composite child that carries it: the
+ * editor's buttons (`btnBypass`, `btnSquareReverse`, …) declare no size of their own and put the real
+ * bounds on a nested `Widget` (usually `btn`).
+ */
+export function directWidgetPx(node: XmlNode): { w: number; h: number } | undefined {
+  const own = widgetPx(node.attrs);
+  if (own) return own;
+  for (const child of node.children) {
+    if (child.tag !== 'Widget') continue;
+    const px = widgetPx(child.attrs);
+    if (px) return px;
+  }
+  return undefined;
+}
+
+/**
+ * Read the editor's metric tables from its `__components.xml`: every `PageLayout` (parameters grid, mixer
+ * column, fixed button anchors), every control `Widget` that declares a px geometry, the canvas and mixer
+ * divider from `EffectEditorSkin`, and — separately — the footprints of the `GenericControls` DIRECT
+ * children only. The old first-wins `widgets` table stays untouched: it feeds the frozen `size` field.
+ */
+export function parseComponents(root: XmlNode): EditorMetrics {  const pages = new Map<string, PageLayoutDef>();
+  for (const pl of findAll(root, 'PageLayout')) {
+    const name = pl.attrs.name;
+    const x = intAttr(pl.attrs.parametersX);
+    const y = intAttr(pl.attrs.parametersY);
+    const dx = intAttr(pl.attrs.parametersSpacingX);
+    const dy = intAttr(pl.attrs.parametersSpacingY);
+    if (!name || x === undefined || y === undefined || dx === undefined || dy === undefined) continue;
+    const def: PageLayoutDef = { parameters: { x, y, dx, dy } };
+    const mx = intAttr(pl.attrs.mixerX);
+    const my = intAttr(pl.attrs.mixerY);
+    const mdx = intAttr(pl.attrs.mixerSpacingX);
+    const mdy = intAttr(pl.attrs.mixerSpacingY);
+    if (mx !== undefined && my !== undefined && mdx !== undefined && mdy !== undefined) def.mixer = { x: mx, y: my, dx: mdx, dy: mdy };
+    const fixed: EditorPageFixed = {};
+    if (pl.attrs.btnBypassPosition) fixed.bypass = pl.attrs.btnBypassPosition;
+    if (pl.attrs.btnIgnoreScenePosition) fixed.sceneIgnore = pl.attrs.btnIgnoreScenePosition;
+    if (pl.attrs.btnKillDryPosition) fixed.killDry = pl.attrs.btnKillDryPosition;
+    if (Object.keys(fixed).length) def.fixed = fixed;
+    pages.set(name, def);
+  }
+  const widgets = new Map<string, { w: number; h: number }>();
+  for (const w of findAll(root, 'Widget')) {
+    const name = w.attrs.name;
+    if (!name || widgets.has(name)) continue;
+    const px = widgetPx(w.attrs);
+    if (px) widgets.set(name, px);
+  }
+
+  // Direct GenericControls children only: a nested helper (`label`, `slotMeter`, …) is not a control token.
+  const direct = new Map<string, { w: number; h: number; a: Record<string, string> }>();
+  for (const gc of findAll(root, 'GenericControls')) {
+    for (const w of gc.children) {
+      if (w.tag !== 'Widget') continue;
+      const name = w.attrs.name;
+      if (!name || direct.has(name)) continue;
+      direct.set(name, { ...(directWidgetPx(w) ?? { w: 0, h: 0 }), a: w.attrs });
+    }
+  }
+  const knob = direct.get('knob') ?? { w: 83, h: 136 };
+  const footprints = new Map<string, EditorWidgetFootprint>();
+  for (const [name, { w, h, a }] of direct) {
+    const kind = footprintKind(name);
+    const footprint: EditorWidgetFootprint = {
+      w,
+      h,
+      kind,
+      compact: h < 0.8 * knob.h || w < 0.8 * knob.w,
+    };
+    const orientation = footprintOrientation(a, w, h);
+    if (orientation) footprint.orientation = orientation;
+    if (name === 'sectionLabel') footprint.extent = 'colCount';
+    else if (kind === 'separator') footprint.extent = 'separatorHeight';
+    footprints.set(name, footprint);
+  }
+
+  const skin = findAll(root, 'EffectEditorSkin')[0];
+  const skinWidget = (name: string): EditorRect | undefined => {
+    if (!skin) return undefined;
+    const w = findAll(skin, 'Widget').find((x) => x.attrs.name === name);
+    return w ? boundsRect(w.attrs) : undefined;
+  };
+  const canvas = skinWidget('param_field_stroke');
+  const mixerDivider = skinWidget('mixerDivider');
+
+  return {
+    pages,
+    widgets,
+    footprints,
+    ...(canvas ? { canvas } : {}),
+    ...(mixerDivider ? { mixerDivider } : {}),
+  };
+}
+
+/** A px rectangle as a slot grid with the page pitch: nearest slot, never below one. */
+function slots(size: { w: number; h: number }, pitch: Readonly<{ dx: number; dy: number }>): EditorWidgetSize {
+  const w = Math.max(1, Math.round(size.w / pitch.dx));
+  const h = Math.max(1, Math.round(size.h / pitch.dy));
+  return { w, h };
+}
+
+/** The `"x,y"` of a widget's `bounds` (x,y,w,h), or its own width/height pair, in px. */
+export function widgetPx(a: Record<string, string>): { w: number; h: number } | undefined {
+  const cw = intAttr(a.controlWidth);
+  const ch = intAttr(a.controlHeight);
+  if (cw !== undefined && ch !== undefined) return { w: cw, h: ch };
+  const b = (a.bounds ?? '').split(',').map((s) => s.trim());
+  if (b.length !== 4) return undefined;
+  const w = intAttr(b[2]);
+  const h = intAttr(b[3]);
+  return w !== undefined && h !== undefined ? { w, h } : undefined;
+}
+
+/** Options the structural builders need to emit the metric fields (absent = emit none, the pre-M4a shape). */
+export interface BuildOptions {
+  metrics?: EditorMetrics;
+  /** Collects one entry per name/token/symbol that could not be resolved (printed + asserted by the run). */
+  warn?: (kind: string, name: string) => void;
+}
+
+/** The page's template + the pitch its controls are measured with. */
+function pageGrid(layoutName: string | undefined, opts: BuildOptions): {
+  template?: EditorPageTemplate;
+  fixed?: EditorPageFixed;
+  pitch: Readonly<{ dx: number; dy: number }>;
+} {
+  if (layoutName === undefined) return { pitch: DEFAULT_PITCH_PX };
+  const def = opts.metrics?.pages.get(layoutName);
+  if (!def) {
+    opts.warn?.('page-layout', layoutName);
+    return { pitch: DEFAULT_PITCH_PX };
+  }
+  return {
+    template: { name: layoutName, parameters: def.parameters, ...(def.mixer ? { mixer: def.mixer } : {}) },
+    ...(def.fixed ? { fixed: def.fixed } : {}),
+    pitch: { dx: def.parameters.dx, dy: def.parameters.dy },
+  };
+}
+
+/** The control's slot geometry, or undefined for a one-slot widget / a token the widget table does not know. */
+function controlSize(rawWidget: string, pitch: Readonly<{ dx: number; dy: number }>, opts: BuildOptions): EditorWidgetSize | undefined {
+  const px = opts.metrics?.widgets.get(rawWidget);
+  if (!px) {
+    if (opts.metrics) opts.warn?.('widget', rawWidget);
+    return undefined;
+  }
+  const s = slots(px, pitch);
+  return s.w === 1 && s.h === 1 ? undefined : s;
+}
+
+/** The control's visibility condition, or undefined when it has none / it cannot be resolved in `ownerFamily`. */
+function controlVisibility(
+  a: Record<string, string>,
+  resolve: Resolver,
+  editorBlock: string,
+  ownerFamily: string | undefined,
+  opts: BuildOptions,
+): EditorControlVisibility | undefined {
+  const name = a.controllingParamName;
+  if (!name) return undefined;
+  const r = resolve(name, editorBlock);
+  if (r.paramId == null || (ownerFamily !== undefined && r.family !== ownerFamily)) {
+    // A reference into another family addresses an id space this layout does not draw from: no field.
+    opts.warn?.('symbol', name);
+    return undefined;
+  }
+  const vis: EditorControlVisibility = { paramId: r.paramId };
+  const anyValue = (a.controllingParamValue ?? '')
+    .split(',')
+    .map((s) => intAttr(s.trim()))
+    .filter((n): n is number => n !== undefined);
+  if (anyValue.length) vis.anyValue = anyValue;
+  if (a.controllingParamStrValue) vis.pattern = a.controllingParamStrValue;
+  return vis;
+}
+
+/** Data-driven extent of a control from the editor's label attributes (`sectionLabel_*` / `seperator_height`). */
+function controlSpan(a: Record<string, string>): EditorLayoutControl['span'] | undefined {
+  const cols = intAttr(a.sectionLabel_col_count);
+  const px = intAttr(a.sectionLabel_pixel_count);
+  const height = intAttr(a.seperator_height);
+  if (cols === undefined && px === undefined && height === undefined) return undefined;
+  const span: NonNullable<EditorLayoutControl['span']> = {};
+  if (cols !== undefined) span.cols = cols;
+  if (px !== undefined) span.px = px;
+  if (height !== undefined) span.height = height;
+  return span;
+}
+
+function buildControl(
+  ec: XmlNode,
+  resolve: Resolver,
+  editorBlock: string,
+  opts: BuildOptions = {},
+  pitch: Readonly<{ dx: number; dy: number }> = DEFAULT_PITCH_PX,
+  ownerFamily?: string,
+  ord?: number,
+): EditorLayoutControl {
   const a = ec.attrs;
   const paramName = a.parameterName ?? null;
   const rawWidget = a.type ?? '';
@@ -268,9 +543,12 @@ function buildControl(ec: XmlNode, resolve: Resolver, editorBlock: string): Edit
     ctrl.paramId = r.paramId;
   }
   const placement: NonNullable<EditorLayoutControl['placement']> = {};
-  if (a.col !== undefined) placement.col = Number(a.col);
-  if (a.offsetX !== undefined) placement.offsetX = Number(a.offsetX);
-  if (a.offsetY !== undefined) placement.offsetY = Number(a.offsetY);
+  const col = intAttr(a.col);
+  const offsetX = intAttr(a.offsetX);
+  const offsetY = intAttr(a.offsetY);
+  if (col !== undefined) placement.col = col;
+  if (offsetX !== undefined) placement.offsetX = offsetX;
+  if (offsetY !== undefined) placement.offsetY = offsetY;
   if (a.positionExact !== undefined) placement.positionExact = a.positionExact;
   if (Object.keys(placement).length) ctrl.placement = placement;
   if (a.effectName) {
@@ -284,6 +562,15 @@ function buildControl(ec: XmlNode, resolve: Resolver, editorBlock: string): Edit
   }
   const fw = fwFrom(a);
   if (fw) ctrl.fw = fw;
+  // F-04 / F-03: the widget's slot geometry and the value condition that shows or hides the control. Both
+  // come from the editor's own tables; an unknown token or an unresolvable symbol emits NO field.
+  const size = controlSize(rawWidget, pitch, opts);
+  if (size) ctrl.size = size;
+  const visibleIf = controlVisibility(a, resolve, editorBlock, ownerFamily, opts);
+  if (visibleIf) ctrl.visibleIf = visibleIf;
+  const span = controlSpan(a);
+  if (span) ctrl.span = span;
+  if (ord !== undefined) ctrl.ord = ord;
   return ctrl;
 }
 
@@ -294,13 +581,61 @@ function buildControl(ec: XmlNode, resolve: Resolver, editorBlock: string): Edit
  * cross-block reference names its owner and keeps its id; row controls are
  * emitted as joined.
  */
-function buildPageControl(ec: XmlNode, resolve: Resolver, editorBlock: string, ownerFamily: string): EditorLayoutControl {
-  const ctrl = buildControl(ec, resolve, editorBlock);
+function buildPageControl(
+  ec: XmlNode,
+  resolve: Resolver,
+  editorBlock: string,
+  ownerFamily: string,
+  opts: BuildOptions = {},
+  pitch: Readonly<{ dx: number; dy: number }> = DEFAULT_PITCH_PX,
+  ord?: number,
+): EditorLayoutControl {
+  const ctrl = buildControl(ec, resolve, editorBlock, opts, pitch, ownerFamily, ord);
   if (ctrl.paramName && !ctrl.crossBlock) {
     const { family } = resolve(ctrl.paramName, editorBlock);
     if (family !== null && family !== ownerFamily) ctrl.paramId = null;
   }
   return ctrl;
+}
+
+/** A page-name fragment for ids: lowercase alphanumerics, hyphen-separated. */
+function pageSlug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'page';
+}
+
+/** A firmware fragment for ids: `gte8-00_lt10-00` (empty when the page is ungated). */
+function fwIdKey(fw: EditorFwRange | undefined): string {
+  if (!fw) return '';
+  const norm = (s: string): string => s.replace(/[^0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return [fw.gtet ? `gte${norm(fw.gtet)}` : '', fw.lt ? `lt${norm(fw.lt)}` : ''].filter(Boolean).join('_');
+}
+
+/** `${family}:${variantId}:${pageNum ?? 'x'}-${slug(name)}[@${digest8(value)}][~${fwKey}]`. */
+function pageId(
+  family: string,
+  variantId: string,
+  pageNum: number | undefined,
+  name: string,
+  value: string | undefined,
+  fw: EditorFwRange | undefined,
+): string {
+  let id = `${family}:${variantId}:${pageNum ?? 'x'}-${pageSlug(name)}`;
+  if (value !== undefined) id += `@${layoutDigest(value).slice(0, 8)}`;
+  const fk = fwIdKey(fw);
+  if (fk) id += `~${fk}`;
+  return id;
+}
+
+/**
+ * The id part of a FINAL (post-split) variant: its selector value, else its name, plus its own `fw` range key
+ * when it has one. Variants that share a value (e.g. COMP value 3 `LT 10` / `10.00`, MULTITAP `fw 9.02`, the
+ * firmware-versioned amp variants) therefore each keep one id; it depends on the variant only, never on
+ * siblings, so removing one variant never renumbers another's pages.
+ */
+function variantIdKey(variant: EditorLayoutVariant): string {
+  const key = variant.value !== null && variant.value !== '' ? variant.value : variant.name;
+  const fk = fwIdKey(variant.fw);
+  return `${pageSlug(key)}${fk ? `~${fk}` : ''}`;
 }
 
 /**
@@ -309,41 +644,137 @@ function buildPageControl(ec: XmlNode, resolve: Resolver, editorBlock: string, o
  * `<Mixer>` sections (`rows`), and directly under the `<Page>` (`pageControls`,
  * document order, same shape as a row control). A page without rows is dropped
  * unless one of its page-level controls has a parameter symbol.
+ *
+ * With `opts.metrics` the page also carries its `PageLayout` template (grid pitches, mixer column) and the
+ * fixed button anchors, and every control its slot `size` (measured with THAT page's pitch) and its
+ * `visibleIf` condition. Without it the output is the pre-M4a shape.
+ *
+ * Every page is stamped with its stable `id` and raw `layoutName`, and every control with its document
+ * `ord` (spacers and gated controls included). Kept rows carry their source `<Row>` index (empty rows count).
  */
-export function buildPages(variantNode: XmlNode, resolve: Resolver, editorBlock: string, ownerFamily: string): EditorLayoutPage[] {
+export function buildPages(
+  variantNode: XmlNode,
+  resolve: Resolver,
+  editorBlock: string,
+  ownerFamily: string,
+  opts: BuildOptions = {},
+): EditorLayoutPage[] {
   const pages: EditorLayoutPage[] = [];
+  const variantValue = variantNode.attrs.value;
+  const variantKey = variantValue !== undefined && variantValue !== '' ? variantValue : variantNode.attrs.name || 'default';
   for (const pageNode of variantNode.children.filter((c) => c.tag === 'Page')) {
     const pa = pageNode.attrs;
     const rows: EditorLayoutRow[] = [];
     const pageControls: EditorLayoutControl[] = [];
+    const grid = pageGrid(pa.layout, opts);
+    let pageOrd = 0;
     // Sections appear as <Parameters> and <Mixer>, each holding <Row>s.
     for (const section of pageNode.children) {
       if (section.tag === 'EditorControl') {
-        pageControls.push(buildPageControl(section, resolve, editorBlock, ownerFamily));
+        pageControls.push(buildPageControl(section, resolve, editorBlock, ownerFamily, opts, grid.pitch, pageOrd++));
         continue;
       }
       let sectionName: 'parameters' | 'mixer' | null = null;
       if (section.tag === 'Parameters') sectionName = 'parameters';
       else if (section.tag === 'Mixer') sectionName = 'mixer';
       else continue;
-      for (const rowNode of section.children.filter((c) => c.tag === 'Row')) {
+      let rowIndex = -1;
+      for (const rowNode of section.children) {
+        if (rowNode.tag !== 'Row') continue;
+        rowIndex++;
         const controls = rowNode.children
           .filter((c) => c.tag === 'EditorControl')
-          .map((ec) => buildControl(ec, resolve, editorBlock));
-        if (controls.length) rows.push({ section: sectionName, controls });
+          .map((ec, ord) => buildControl(ec, resolve, editorBlock, opts, grid.pitch, ownerFamily, ord));
+        if (controls.length) rows.push({ section: sectionName, index: rowIndex, controls });
       }
     }
     const page: EditorLayoutPage = { name: pa.name ?? '', rows };
-    if (pa.pageNum !== undefined) page.pageNum = Number(pa.pageNum);
+    const pageNum = intAttr(pa.pageNum);
+    if (pageNum !== undefined) page.pageNum = pageNum;
     const fw = fwFrom(pa);
     if (fw) page.fw = fw;
     if (pa.value !== undefined) page.value = pa.value;
     if (pa.parameterName !== undefined) page.selectorParamName = pa.parameterName;
+    if (grid.template) page.template = grid.template;
+    if (grid.fixed) page.fixed = grid.fixed;
     if (pageControls.length) page.pageControls = pageControls;
+    page.id = pageId(ownerFamily, pageSlug(variantKey), pageNum, page.name, pa.value, fw);
+    if (pa.layout !== undefined) page.layoutName = pa.layout;
     // drop pages with nothing to edit (no rows, and no page-level parameter)
     if (page.rows.length || pageControls.some((c) => c.paramName)) pages.push(page);
   }
   return pages;
+}
+
+/**
+ * (Re)stamp every page id from the FINAL variant, after `splitVariantByPageSelectors` has copied pages into
+ * per-type variants: `family:value` (or `family:variant-name`), plus the variant's `fw` key when it has one,
+ * plus the page's tab position, name, selector value and own `fw` gate. A `#n` suffix is left for genuine
+ * duplicates only. Mutates the generated page objects in place; a shared page object keeps one id.
+ */
+export function stampPageIds(layouts: DeviceEditorLayouts): void {
+  const visited = new WeakSet<object>();
+  for (const family of Object.keys(layouts).sort()) {
+    const block = layouts[family];
+    const used = new Map<string, number>();
+    for (const variant of block.variants) {
+      const vId = variantIdKey(variant);
+      for (const page of variant.pages) {
+        if (visited.has(page)) continue;
+        visited.add(page);
+        const base = pageId(block.family, vId, page.pageNum, page.name, page.value, page.fw);
+        const n = (used.get(base) ?? 0) + 1;
+        used.set(base, n);
+        page.id = n > 1 ? `${base}#${n}` : base;
+      }
+    }
+  }
+}
+
+/**
+ * The content digest of one family: its layout data (without `revision`) plus every widget footprint and
+ * PageLayout template its pages use, the device canvas and mixer divider, the geometry schema and the editor
+ * provenance. Every layout-affecting input therefore moves the revision, and an unrelated family's does not.
+ */
+export function familyRevision(block: EditorBlockLayout, geo: EditorDeviceGeometry | null): string {
+  const { revision: _revision, ...rest } = block;
+  const tokens = new Set<string>();
+  const templates = new Set<string>();
+  for (const variant of block.variants) {
+    for (const page of variant.pages) {
+      const template = page.layoutName ?? page.template?.name;
+      if (template !== undefined) templates.add(template);
+      for (const control of [...page.rows.flatMap((row) => row.controls), ...(page.pageControls ?? [])]) {
+        if (control.rawWidget) tokens.add(control.rawWidget);
+      }
+    }
+  }
+  const widgets: Record<string, EditorWidgetFootprint | null> = {};
+  for (const token of [...tokens].sort()) widgets[token] = geo?.widgets[token] ?? null;
+  const pageTemplates: Record<string, unknown> = {};
+  for (const name of [...templates].sort()) pageTemplates[name] = geo?.templates[name] ?? null;
+  return layoutDigest({
+    block: rest,
+    widgets,
+    templates: pageTemplates,
+    canvas: geo?.canvas ?? null,
+    mixerDivider: geo?.mixerDivider ?? null,
+    schema: EDITOR_GEOMETRY_SCHEMA,
+    editor: geo?.editor ?? null,
+    editorVersion: geo?.editorVersion ?? null,
+  });
+}
+
+/** Attach the per-family content `revision` (see {@link familyRevision}). */
+export function stampRevisions(
+  layouts: DeviceEditorLayouts,
+  geo: EditorDeviceGeometry | null = null,
+): DeviceEditorLayouts {
+  const out: Record<string, EditorBlockLayout> = {};
+  for (const key of Object.keys(layouts)) {
+    out[key] = { ...layouts[key], revision: familyRevision(layouts[key], geo) };
+  }
+  return out;
 }
 
 const EDITORNAME_FAMILY_ALIAS: Record<string, string> = {
@@ -370,7 +801,7 @@ const FAMILY_EDITORNAME: Record<string, string> = {
  * or null when the node has no own parameter controls. `node` may be a whole
  * `EditorControls` component or a single `EffectVariant`.
  */
-function ownPrefixMode(node: XmlNode): string | null {
+export function ownPrefixMode(node: XmlNode): string | null {
   const prefixes = new Map<string, number>();
   for (const ec of findAll(node, 'EditorControl')) {
     if (ec.attrs.effectName) continue; // cross-block controls belong elsewhere
@@ -386,7 +817,7 @@ function ownPrefixMode(node: XmlNode): string | null {
 }
 
 /** Component family key = mode of own controls' paramName prefix; else editorName alias. */
-function deriveFamily(editorName: string, ecsNode: XmlNode): string {
+export function deriveFamily(editorName: string, ecsNode: XmlNode): string {
   return (
     ownPrefixMode(ecsNode) ??
     EDITORNAME_FAMILY_ALIAS[editorName] ??
@@ -542,7 +973,7 @@ export function splitVariantByPageSelectors(base: EditorLayoutVariant, family?: 
       else if (p.value === '') match = a === DEFAULT_TYPE || !yields.get(idx)!.has(a);
       else match = typeof a === 'number' && p.value.split(',').map((t) => Number(t.trim())).includes(a);
       if (!match) return;
-      const slot = `${p.pageNum ?? ''} ${p.name} ${p.fw ? JSON.stringify(p.fw) : ''}`;
+      const slot = `${p.pageNum ?? ''}\u0000${p.name}\u0000${p.fw ? JSON.stringify(p.fw) : ''}`;
       if (takenSlot.has(slot)) return;
       takenSlot.add(slot);
       picked.push(idx);
@@ -607,6 +1038,7 @@ export function parseBlockLayout(
   resolve: Resolver,
   skipAmp: boolean,
   knownFamilies: ReadonlySet<string>,
+  opts: BuildOptions = {},
 ): Map<string, EditorBlockLayout> {
   const out = new Map<string, EditorBlockLayout>();
   for (const ecs of findAll(root, 'EditorControls')) {
@@ -620,7 +1052,7 @@ export function parseBlockLayout(
     for (const vn of variantNodes) {
       const own = ownPrefixMode(vn);
       const family = own !== null && knownFamilies.has(own) ? own : componentFamily;
-      const pages = buildPages(vn, resolve, editorName, family);
+      const pages = buildPages(vn, resolve, editorName, family, opts);
       if (!pages.length) continue;
       const variant: EditorLayoutVariant = {
         name: vn.attrs.name ?? '',
@@ -662,7 +1094,7 @@ function ampBounds(name: string, fw?: EditorFwRange): { gte: number | null; lt: 
 }
 
 /** Merge fw-versioned amp_layout files into a single DISTORT block layout. */
-function parseAmpLayouts(files: string[], resolve: Resolver, fwCeiling: number): EditorBlockLayout | null {
+export function parseAmpLayouts(files: string[], resolve: Resolver, fwCeiling: number, opts: BuildOptions = {}): EditorBlockLayout | null {
   const variants: EditorLayoutVariant[] = [];
   const bounds: Array<{ gte: number | null; lt: number | null }> = [];
   for (const file of files.sort()) {
@@ -672,7 +1104,7 @@ function parseAmpLayouts(files: string[], resolve: Resolver, fwCeiling: number):
     const group = firstChild(ecs, 'EffectVariants');
     if (!group) continue;
     for (const vn of group.children.filter((c) => c.tag === 'EffectVariant')) {
-      const pages = buildPages(vn, resolve, 'Amp', 'DISTORT');
+      const pages = buildPages(vn, resolve, 'Amp', 'DISTORT', opts);
       if (!pages.length) continue;
       const name = vn.attrs.name ?? '';
       const fw = fwFrom(vn.attrs);
@@ -703,14 +1135,14 @@ function parseAmpLayouts(files: string[], resolve: Resolver, fwCeiling: number):
 // --------------------------------------------------------------------------
 // Device XML discovery (matched by model, never by directory name).
 // --------------------------------------------------------------------------
-interface DiscoveredDevice {
+export interface DiscoveredDevice {
   model: string;
   xmlDir: string;
   configName: string;
 }
 
 /** Recursively collect every `__block_layout.xml` path under `dir`. */
-function findBlockLayouts(dir: string, out: string[] = []): string[] {
+export function findBlockLayouts(dir: string, out: string[] = []): string[] {
   let entries: string[];
   try {
     entries = readdirSync(dir).sort();
@@ -731,28 +1163,46 @@ function findBlockLayouts(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/** Highest `__amp_layout_vNNpMM.xml` version in `dir`, or -1 when it has none. */
+export function ampLayoutVersion(dir: string): number {
+  let best = -1;
+  try {
+    for (const name of readdirSync(dir)) {
+      const m = /^__amp_layout_v(\d+)p(\d+)\.xml$/.exec(name);
+      if (m) best = Math.max(best, Number(m[1]) * 100 + Number(m[2]));
+    }
+  } catch {
+    return -1;
+  }
+  return best;
+}
+
 /**
  * Discover editor configs anywhere under `root`, matched by CONFIG/Device model
  * id (never by directory name). The whole tree is walked so the root can be a
- * shared archive that holds several editors at differing depths (e.g. FM3's
- * genuine model-17 config lives in its own subtree, the others in another).
- * Paths are sorted and de-duplicated by model, first-wins, so selection is
- * deterministic and stable across runs.
+ * shared archive that holds several editors at differing depths.
+ *
+ * Per model the candidate with the highest `__amp_layout_vNNpMM` file wins
+ * (T13: content-based pick); discovery order breaks ties. Paths are sorted, so
+ * selection is deterministic and stable across runs.
  */
-function discoverDevices(root: string): DiscoveredDevice[] {
-  const found: DiscoveredDevice[] = [];
-  const seen = new Set<string>();
+export function discoverDevices(root: string): DiscoveredDevice[] {
+  const byModel = new Map<string, { device: DiscoveredDevice; version: number }>();
+  const order: string[] = [];
   for (const bl of findBlockLayouts(root).sort()) {
     const xmlDir = dirname(bl);
     const root2 = parseXml(readFileSync(bl, 'utf8'));
     const dev = findAll(root2, 'Device')[0];
     const config = findAll(root2, 'CONFIG')[0] ?? root2;
     const model = dev?.attrs.model ?? '?';
-    if (seen.has(model)) continue;
-    seen.add(model);
-    found.push({ model, xmlDir, configName: config.attrs.name ?? '' });
+    const version = ampLayoutVersion(xmlDir);
+    const current = byModel.get(model);
+    if (!current) order.push(model);
+    if (!current || version > current.version) {
+      byModel.set(model, { device: { model, xmlDir, configName: config.attrs.name ?? '' }, version });
+    }
   }
-  return found;
+  return order.map((model) => byModel.get(model)!.device);
 }
 
 // --------------------------------------------------------------------------
@@ -799,6 +1249,7 @@ export function serialize(layouts: DeviceEditorLayouts): string {
     lines.push(`  ${j(fk)}: {`);
     lines.push(`    "editorName": ${j(block.editorName)},`);
     lines.push(`    "family": ${j(block.family)},`);
+    if (block.revision !== undefined) lines.push(`    "revision": ${j(block.revision)},`);
     lines.push(`    "variants": [`);
     block.variants.forEach((v, vi) => {
       const head: string[] = [`"name": ${j(v.name)}`, `"value": ${j(v.value)}`];
@@ -808,13 +1259,18 @@ export function serialize(layouts: DeviceEditorLayouts): string {
       lines.push(`      { ${head.join(', ')}, "pages": [`);
       v.pages.forEach((p, pi) => {
         const ph: string[] = [`"name": ${j(p.name)}`];
+        if (p.id !== undefined) ph.push(`"id": ${j(p.id)}`);
+        if (p.layoutName !== undefined) ph.push(`"layoutName": ${j(p.layoutName)}`);
         if (p.pageNum !== undefined) ph.push(`"pageNum": ${p.pageNum}`);
         if (p.fw) ph.push(`"fw": ${j(p.fw)}`);
         if (p.value !== undefined) ph.push(`"value": ${j(p.value)}`);
         if (p.selectorParamName !== undefined) ph.push(`"selectorParamName": ${j(p.selectorParamName)}`);
+        if (p.template) ph.push(`"template": ${j(p.template)}`);
+        if (p.fixed) ph.push(`"fixed": ${j(p.fixed)}`);
         lines.push(`        { ${ph.join(', ')}, "rows": [`);
         p.rows.forEach((r, ri) => {
-          lines.push(`          { "section": ${j(r.section)}, "controls": [`);
+          const rowHead = r.index !== undefined ? `"section": ${j(r.section)}, "index": ${r.index}, ` : `"section": ${j(r.section)}, `;
+          lines.push(`          { ${rowHead}"controls": [`);
           r.controls.forEach((c) => lines.push(`            ${j(c)},`));
           lines.push(`          ] }${ri < p.rows.length - 1 ? ',' : ''}`);
         });
@@ -843,6 +1299,66 @@ function emit(
   writeFileSync(filePath, content);
 }
 
+/** Relative import path from a generated file to src/editorGeometry.js. */
+function relGeometryImport(filePath: string): string {
+  const fromDir = dirname(filePath);
+  const target = join(REPO, 'src', 'editorGeometry.js');
+  let rel = relative(fromDir, target).replace(/\\/g, '/');
+  if (!rel.startsWith('.')) rel = './' + rel;
+  return rel;
+}
+
+/** The device's metric tables as the emitted geometry contract (null when it has no canvas, e.g. AM4). */
+export function buildDeviceGeometry(
+  dev: { editor: string; editorVersion: string | null },
+  metrics: EditorMetrics,
+): EditorDeviceGeometry | null {
+  if (!metrics.canvas) return null;
+  const widgets: Record<string, EditorWidgetFootprint> = {};
+  for (const name of [...metrics.footprints.keys()].sort()) widgets[name] = metrics.footprints.get(name)!;
+  const templates: Record<string, { parameters: EditorPageGrid; mixer?: EditorPageGrid; fixed?: EditorPageFixed }> = {};
+  for (const name of [...metrics.pages.keys()].sort()) {
+    const def = metrics.pages.get(name)!;
+    templates[name] = {
+      parameters: { ...def.parameters },
+      ...(def.mixer ? { mixer: { ...def.mixer } } : {}),
+      ...(def.fixed ? { fixed: { ...def.fixed } } : {}),
+    };
+  }
+  return {
+    schema: EDITOR_GEOMETRY_SCHEMA,
+    editor: dev.editor,
+    editorVersion: dev.editorVersion,
+    canvas: { ...metrics.canvas },
+    ...(metrics.mixerDivider ? { mixerDivider: { ...metrics.mixerDivider } } : {}),
+    widgets,
+    templates,
+  };
+}
+
+function geometryHeader(deviceLabel: string, editor: string, editorVersion: string | null, constName: string): string {
+  return [
+    `// GENERATED by scripts/gen-editor-layouts.ts — DO NOT EDIT BY HAND.`,
+    `// ${deviceLabel} editor geometry — ${editor}${editorVersion ? ` ${editorVersion}` : ''} (schema 1, see src/editorGeometry.ts).`,
+    `//`,
+    `// Canvas, mixer divider, widget footprints (GenericControls direct children only) and the`,
+    `// PageLayout templates' grids and fixed button anchors. Access:`,
+    `// \`${constName}.templates['LAYOUT_MIXER1'].parameters\`.`,
+  ].join('\n');
+}
+
+function emitGeometry(
+  filePath: string,
+  constName: string,
+  header: string,
+  geometry: EditorDeviceGeometry | null,
+): void {
+  const body = geometry ? JSON.stringify(geometry, null, 2) : 'null';
+  const type = geometry ? 'EditorDeviceGeometry' : 'null';
+  const content = `${header}\n/* eslint-disable */\nimport type { EditorDeviceGeometry } from '${relGeometryImport(filePath)}';\n\nexport const ${constName}: ${type} = ${body};\n`;
+  writeFileSync(filePath, content);
+}
+
 /** Relative import path from a generated file to src/editorLayouts.js. */
 function relImport(filePath: string): string {
   const fromDir = dirname(filePath);
@@ -853,58 +1369,23 @@ function relImport(filePath: string): string {
 }
 
 // --------------------------------------------------------------------------
-// FM3 migration (no editor XML available — migrate the prior genuine data).
-// --------------------------------------------------------------------------
-async function migrateFm3(): Promise<DeviceEditorLayouts | null> {
-  const modPath = '../src/gen3/fm3/layouts.generated.js';
-  let mod: any;
-  try {
-    mod = await import(modPath);
-  } catch {
-    return null;
-  }
-  const existing = mod.FM3_LAYOUTS;
-  if (!existing) return null;
-  const out: Record<string, EditorBlockLayout> = {};
-  for (const key of Object.keys(existing).sort()) {
-    const block = existing[key];
-    // Already v2? (has `variants`) -> pass through unchanged.
-    if (Array.isArray(block.variants)) {
-      out[key] = block as EditorBlockLayout;
-      continue;
-    }
-    // v1 shape: { editorName, pages: [{ name, controls: [{label,paramName,paramId,col}] }] }
-    const pages: EditorLayoutPage[] = (block.pages ?? [])
-      .map((p: any) => {
-        const controls: EditorLayoutControl[] = (p.controls ?? []).map((c: any) => {
-          const ctrl: EditorLayoutControl = {
-            label: c.label ?? '',
-            paramName: c.paramName ?? null,
-            paramId: c.paramId ?? null,
-            widget: 'unknown',
-            rawWidget: '',
-          };
-          if (c.col !== undefined) ctrl.placement = { col: c.col };
-          return ctrl;
-        });
-        const rows: EditorLayoutRow[] = controls.length ? [{ section: 'parameters', controls }] : [];
-        return { name: p.name ?? '', rows };
-      })
-      .filter((p: EditorLayoutPage) => p.rows.length); // drop empty pages
-    if (!pages.length) continue; // drop blocks that carried no controls
-    out[key] = { editorName: block.editorName ?? key, family: key, variants: [{ name: 'default', value: null, pages }] };
-  }
-  return out;
-}
-
-// --------------------------------------------------------------------------
 // Main.
 // --------------------------------------------------------------------------
-const MODEL_TO_DEVICE: Record<string, { key: string; label: string; ceiling: number }> = {
-  '16': { key: 'axe-fx-iii', label: 'Axe-Fx III', ceiling: 32.05 },
-  '17': { key: 'fm3', label: 'FM3', ceiling: 12.0 },
-  '18': { key: 'fm9', label: 'FM9', ceiling: 11.0 },
-  '21': { key: 'am4', label: 'AM4', ceiling: 0 },
+export interface DeviceTarget {
+  key: string;
+  label: string;
+  ceiling: number;
+  /** Editor application name (geometry provenance; no path). */
+  editor: string;
+  /** Editor version the config was taken from, or null when unknown. */
+  editorVersion: string | null;
+}
+
+export const MODEL_TO_DEVICE: Record<string, DeviceTarget> = {
+  '16': { key: 'axe-fx-iii', label: 'Axe-Fx III', ceiling: 32.05, editor: 'Axe-Edit III', editorVersion: '1.14.33' },
+  '17': { key: 'fm3', label: 'FM3', ceiling: 12.0, editor: 'FM3-Edit', editorVersion: '1.07.15' },
+  '18': { key: 'fm9', label: 'FM9', ceiling: 11.0, editor: 'FM9-Edit', editorVersion: '1.03.19' },
+  '21': { key: 'am4', label: 'AM4', ceiling: 0, editor: 'AM4-Edit', editorVersion: null },
 };
 
 function headerFor(deviceLabel: string, sourceNote: string, constName: string): string {
@@ -938,11 +1419,12 @@ async function main() {
     console.error(`FATAL: FORGEFX_MIDI_EDITOR_XML_ROOT does not exist: ${root}`);
     process.exit(2);
   }
-
   const devices = discoverDevices(root);
   console.log('Discovered editor configs (by model):');
   for (const d of devices) console.log(`  model ${d.model} -> ${MODEL_TO_DEVICE[d.model]?.label ?? '?'}  [${d.configName}]  ${d.xmlDir}`);
 
+  const warnings = new Set<string>();
+  const warn = (kind: string, name: string): void => { if (warnings.size < 5000) warnings.add(`${kind}:${name}`); };
   const targets: Array<{ file: string; constName: string; label: string }> = [];
 
   for (const d of devices) {
@@ -952,77 +1434,85 @@ async function main() {
     let catalog: ParamCatalog;
     let outFile: string;
     let constName: string;
+    let geoFile: string;
+    let geoConstName: string;
     if (dev.key === 'am4') {
       catalog = await am4Catalog();
       outFile = join(REPO, 'src', 'am4', 'editorLayouts.generated.ts');
       constName = 'AM4_LAYOUTS';
+      geoFile = join(REPO, 'src', 'am4', 'editorGeometry.generated.ts');
+      geoConstName = 'AM4_EDITOR_GEOMETRY';
     } else if (dev.key === 'fm9') {
       catalog = await gen3Catalog('../src/gen3/fm9/params.js', 'FM9_PARAMS');
       outFile = join(REPO, 'src', 'gen3', 'fm9', 'layouts.generated.ts');
       constName = 'FM9_LAYOUTS';
+      geoFile = join(REPO, 'src', 'gen3', 'fm9', 'editorGeometry.generated.ts');
+      geoConstName = 'FM9_EDITOR_GEOMETRY';
     } else if (dev.key === 'fm3') {
       catalog = await gen3Catalog('../src/gen3/fm3/params.js', 'FM3_PARAMS');
       outFile = join(REPO, 'src', 'gen3', 'fm3', 'layouts.generated.ts');
       constName = 'FM3_LAYOUTS';
+      geoFile = join(REPO, 'src', 'gen3', 'fm3', 'editorGeometry.generated.ts');
+      geoConstName = 'FM3_EDITOR_GEOMETRY';
     } else {
       catalog = await gen3Catalog('../src/gen3/axe-fx-iii/params.js', 'PARAMS');
       outFile = join(REPO, 'src', 'gen3', 'axe-fx-iii', 'layouts.generated.ts');
       constName = 'AXE3_LAYOUTS';
+      geoFile = join(REPO, 'src', 'gen3', 'axe-fx-iii', 'editorGeometry.generated.ts');
+      geoConstName = 'AXE3_EDITOR_GEOMETRY';
     }
     const resolve = catalog.resolve;
+
+    // The editor's metric tables (page grids + widget px geometry) live beside the layout XML.
+    const compFile = join(d.xmlDir, '__components.xml');
+    const metrics = existsSync(compFile) ? parseComponents(parseXml(readFileSync(compFile, 'utf8'))) : undefined;
+    if (!metrics) console.warn(`WARN: ${dev.label}: no __components.xml — no template/size fields.`);
+    const opts: BuildOptions = { ...(metrics ? { metrics } : {}), warn };
 
     const ampFiles = readdirSync(d.xmlDir)
       .filter((f) => f.startsWith('__amp_layout') && f.endsWith('.xml'))
       .map((f) => join(d.xmlDir, f));
 
     const blRoot = parseXml(readFileSync(join(d.xmlDir, '__block_layout.xml'), 'utf8'));
-    const map = parseBlockLayout(blRoot, resolve, ampFiles.length > 0, catalog.families);
+    const map = parseBlockLayout(blRoot, resolve, ampFiles.length > 0, catalog.families, opts);
 
     if (ampFiles.length) {
-      const amp = parseAmpLayouts(ampFiles, resolve, dev.ceiling);
+      const amp = parseAmpLayouts(ampFiles, resolve, dev.ceiling, opts);
       if (amp) map.set('DISTORT', amp);
     }
 
-    const layouts = sortedFamilyMap(map);
-    const stats = countStats(layouts);
-    const rate = stats.withParam ? ((stats.joined / stats.withParam) * 100).toFixed(1) : 'n/a';
+    const parsed = sortedFamilyMap(map);
+    stampPageIds(parsed);
+    const geometry = metrics ? buildDeviceGeometry(dev, metrics) : null;
+    const layouts = stampRevisions(parsed, geometry);
     const sourceNote =
       dev.key === 'am4'
-        ? `Source: ${d.configName} config (AM4-mac). Amp is inline (no separate amp layout).`
-        : `Source: ${d.configName} config (firmware ceiling ${dev.ceiling.toFixed(2)}). Amp layout is firmware-versioned; historical variants retained.`;
+        ? `Source: ${d.configName} config. Amp is inline (no separate amp layout).`
+        : `Source: ${d.configName} editor config (firmware ceiling ${dev.ceiling.toFixed(2)}). Amp layout is firmware-versioned; historical variants retained.`;
+
+    const stats = countStats(layouts);
+    const rate = stats.withParam ? ((stats.joined / stats.withParam) * 100).toFixed(1) : 'n/a';
     emit(outFile, constName, headerFor(dev.label, sourceNote, constName), layouts);
+    emitGeometry(geoFile, geoConstName, geometryHeader(dev.label, dev.editor, dev.editorVersion, geoConstName), geometry);
     console.log(
       `\n${dev.label}: families=${stats.families} variants=${stats.variants} pages=${stats.pages} ` +
         `controls=${stats.controls} paramCtrls=${stats.withParam} joined=${stats.joined} (${rate}%) ` +
-        `pageControls=${stats.pageControls} on ${stats.pagesWithPageControls} pages`,
+        `pageControls=${stats.pageControls} on ${stats.pagesWithPageControls} pages, geometry=${geometry ? 'yes' : 'null'}`,
     );
     console.log(`  -> ${outFile}`);
+    console.log(`  -> ${geoFile}`);
     targets.push({ file: outFile, constName, label: dev.label });
-  }
-
-  // FM3 fallback: migrate prior generated data when no model-17 XML was found.
-  const fm3FromXml = devices.some((d) => MODEL_TO_DEVICE[d.model]?.key === 'fm3');
-  const fm3 = fm3FromXml ? null : await migrateFm3();
-  if (fm3) {
-    const stats = countStats(fm3);
-    const rate = stats.withParam ? ((stats.joined / stats.withParam) * 100).toFixed(1) : 'n/a';
-    const file = join(REPO, 'src', 'gen3', 'fm3', 'layouts.generated.ts');
-    const note =
-      'Source: prior genuine FM3-Edit extraction, migrated to the v2 schema. No FM3 ' +
-      'editor config XML is present in the current source tree, so widgets are ' +
-      "'unknown' and each block is a single 'default' variant. Regeneration is idempotent.";
-    emit(file, 'FM3_LAYOUTS', headerFor('FM3', note, 'FM3_LAYOUTS'), fm3);
-    console.log(
-      `\nFM3 (migrated): families=${stats.families} variants=${stats.variants} pages=${stats.pages} ` +
-        `controls=${stats.controls} paramCtrls=${stats.withParam} joined=${stats.joined} (${rate}%)`,
-    );
-    console.log(`  -> ${file}`);
-  } else if (!fm3FromXml) {
-    console.warn('\nWARN: could not migrate FM3 (no existing FM3_LAYOUTS module found).');
   }
 
   // Sanity: widget kinds all in the known set.
   console.log(`\nWidget kinds: ${EDITOR_WIDGET_KINDS.join(', ')}`);
+
+  // Warning report: every page layout / widget token / visibility symbol that could not be resolved. A miss
+  // emits NO field (never invented data); the printed list is the review surface for the next regeneration.
+  const all = [...warnings].sort();
+  console.log(`\nWarnings: ${all.length} unresolved name(s) (no field emitted)`);
+  for (const w of all.slice(0, 60)) console.log(`  ${w}`);
+  if (all.length > 60) console.log(`  … ${all.length - 60} more`);
 }
 
 /** True when this file is the process entry (not imported, e.g. by the generator unit test): the entry path may

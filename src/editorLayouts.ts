@@ -18,6 +18,7 @@
  * device's own parameter catalog to resolve a wire `paramId`.
  */
 import type { GraphSlotKey } from './visuals.js';
+import type { EditorOccurrenceGeometry, EditorPageGeometry } from './editorGeometry.js';
 
 /**
  * Normalised widget kind. The editor XML uses ~90 fine-grained `type` values
@@ -56,6 +57,58 @@ export interface EditorControlPlacement {
   offsetY?: number;
   /** Absolute `"x,y"` pixel position (overrides the grid) when specified. */
   positionExact?: string;
+}
+
+/** A control's geometry in DEVICE SLOTS (one slot = the page template's parameters pitch): `w` columns,
+ *  `h` rows. Emitted only when it is NOT 1x1 — absent means exactly one slot, which is also what a client
+ *  assumes for layouts generated before this field existed. */
+export interface EditorWidgetSize {
+  w: number;
+  h: number;
+}
+
+/** A control's data-driven span from the editor's label attributes. `cols` / `px` are widths,
+ *  `height` a separator height; all in the page template's px space. */
+export interface EditorControlSpan {
+  cols?: number;
+  px?: number;
+  height?: number;
+}
+
+/** A control the editor only shows for some values of another parameter (its `controllingParamName`):
+ *  the control is drawn when that parameter's current value is one of `anyValue` (ordinals), or — when the
+ *  editor gates by a string value — matches `pattern`. */
+export interface EditorControlVisibility {
+  /** Resolved wire paramId of the controlling parameter, in the page's OWN family. */
+  paramId: number;
+  /** Ordinal values that show the control (the editor's `controllingParamValue` list). */
+  anyValue?: number[];
+  /** String value that shows the control (the editor's `controllingParamStrValue`). */
+  pattern?: string;
+}
+
+/** One axis of the editor's page grid, in px: origin `x`/`y` and pitch `dx`/`dy`. */
+export interface EditorPageGrid {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/** The editor's page-grid template (`PageLayout` name, e.g. `LAYOUT_MIXER1`): where the parameters grid
+ *  starts and how far apart its slots are, plus the mixer column when the page has one. */
+export interface EditorPageTemplate {
+  /** The editor's `PageLayout` name this page uses. */
+  name: string;
+  parameters: EditorPageGrid;
+  mixer?: EditorPageGrid;
+}
+
+/** Page-wide button anchors the editor's `PageLayout` fixes, as the editor's absolute `"x,y"` px string. */
+export interface EditorPageFixed {
+  bypass?: string;
+  sceneIgnore?: string;
+  killDry?: string;
 }
 
 /**
@@ -187,6 +240,21 @@ export interface EditorLayoutControl {
   crossBlock?: EditorCrossBlockRef;
   /** Per-control firmware gate, when present. */
   fw?: EditorFwRange;
+  /** The device-slot geometry of this control's widget (from the editor's widget table, converted with the
+   *  page template's pitch). Absent = one slot. */
+  size?: EditorWidgetSize;
+  /** The control is only shown for some values of another parameter. Absent = always shown. */
+  visibleIf?: EditorControlVisibility;
+  /** Document ordinal in its row or in `pageControls`, with spacers and gated controls included. */
+  ord?: number;
+  /** Data-driven extent from `sectionLabel_col_count` / `sectionLabel_pixel_count` / `seperator_height`. */
+  span?: EditorControlSpan;
+  /** Occurrence id stamped by the page resolver (`occurrenceId`). Absent in generated data. */
+  oid?: string;
+  /** Resolved occurrence geometry stamped by the page resolver. Absent in generated data. */
+  geo?: EditorOccurrenceGeometry;
+  /** Set by `stampGraphKeys` for the slots it adds (no source control behind them). */
+  synthetic?: true;
   /**
    * Graph slots only: the normalised visual key this slot is for (see `graphSlotKey` /
    * `stampGraphKeys` in `visuals.ts`). Absent in the generated layout data; a server stamps it
@@ -201,6 +269,8 @@ export interface EditorLayoutControl {
 export interface EditorLayoutRow {
   /** Which page section the row belongs to. */
   section: 'parameters' | 'mixer';
+  /** Zero-based source `<Row>` index within its section; empty rows still count. */
+  index?: number;
   /** Controls in this row, left→right editor order. */
   controls: EditorLayoutControl[];
 }
@@ -237,6 +307,16 @@ export interface EditorLayoutPage {
   value?: string;
   /** The selector parameter whose `value` gates this page, when present. */
   selectorParamName?: string;
+  /** The editor's page grid this page uses (its `PageLayout`), when the page names one that is known. */
+  template?: EditorPageTemplate;
+  /** The page-wide button anchors the editor fixes for this page's layout, when any. */
+  fixed?: EditorPageFixed;
+  /** Stable page id (`family:variant:page`) used by occurrence ids. */
+  id?: string;
+  /** The editor's `PageLayout` name, even when the template is unknown. */
+  layoutName?: string;
+  /** Resolved page geometry (resolver output; absent in generated data). */
+  geometry?: EditorPageGeometry;
 }
 
 /**
@@ -276,6 +356,8 @@ export interface EditorBlockLayout {
   editorName: string;
   /** Catalog family symbol — the key into `<DEV>_LAYOUTS` and the param catalog. */
   family: string;
+  /** Content digest of this block's layout data (stable; changes only with this block's data). */
+  revision?: string;
   /** Block-type variants in editor order. */
   variants: EditorLayoutVariant[];
 }

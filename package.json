@@ -92,6 +92,7 @@
     "prepack": "npm run build",
     "catalog:export": "tsx scripts/export-catalog.ts",
     "catalog:check": "tsx scripts/export-catalog.ts --check",
+    "layouts:report": "tsx scripts/layouts-report.ts",
     "cache:check": "tsx scripts/cache-check.ts"
   },
   "devDependencies": {

@@ -273,6 +273,8 @@ export {
 // keyed by catalog family. Powers editor-authentic block-editor tabs incl.
 // Setup (Global) / Controllers / Modifier. See `layouts.generated.ts`.
 export { AXE3_LAYOUTS } from './layouts.generated.js';
+export { AXE3_EDITOR_GEOMETRY } from './editorGeometry.generated.js';
+export * from '../../editorGeometry.js';
 export {
   normalizeWidget,
   EDITOR_WIDGET_KINDS,
@@ -285,6 +287,7 @@ export {
   type EditorLayoutRow,
   type EditorLayoutControl,
   type EditorControlPlacement,
+  type EditorControlSpan,
   type EditorCrossBlockRef,
   type EditorCrossToken,
   type CrossBlockRefKey,

@@ -54,12 +54,133 @@ const INSTANCE_COUNT: Record<string, number> = (() => {
  *  `instance_N_id = base eid + (N-1)`; the device profile's own cap is the final arbiter. */
 export const blockInstances = (slug: string): number => INSTANCE_COUNT[slug.toLowerCase()] ?? 4;
 
-/** Full placeable-block roster from the authoritative base table:
- *  { slug, name, page = base eid }, sorted by display name. */
-export function effectRoster(): { slug: string; name: string; page: number }[] {
+/** Quick Build group of a roster family: pinned inputs/outputs, the FX loop pair, or a normal block. */
+export type RosterGroup = 'in' | 'out' | 'loop' | 'block';
+
+/**
+ * The *-Edit Quick Build labels joined onto the palette slugs. `component` is the editor's own
+ * `<BlockIcon name>` (frozen per device in test/gen3/fixtures/editor-block-labels.expected.json); the
+ * label is the documented expansion of it (`editorLabelFromComponent`, with the irregular terms below).
+ * The editor names differ from the roster names on purpose (Multitap Delay, Volume/Pan, Return/Send,
+ * Multiband Comp, Ring Modulator, Gate, Parametric EQ), so a string match is impossible — this explicit
+ * table is the join. The FX loop pair gets the editor's `Feedback*` component prefix so Return/Send sort
+ * as one group between Enhancer and Filter (the observed FM9-Edit order).
+ *
+ * `multitap` keeps the roster name and has no component: the editor's own component is `MultiDelay`,
+ * which would sort before Multiplexer, but the Quick Build list places it after (verified order). It is
+ * the one roster-sourced label (`labelSource: 'roster'`).
+ */
+export const EDITOR_BLOCK_LABELS: Record<string, { label: string; group: RosterGroup; component?: string }> = {
+  input: { label: 'Input', group: 'in', component: 'Input1' },
+  output: { label: 'Output', group: 'out', component: 'Output1' },
+  return: { label: 'Return', group: 'loop', component: 'FeedbackReturn' },
+  send: { label: 'Send', group: 'loop', component: 'FeedbackSend' },
+  amp: { label: 'Amp', group: 'block', component: 'Amp' },
+  cab: { label: 'Cab', group: 'block', component: 'Cab' },
+  chorus: { label: 'Chorus', group: 'block', component: 'Chorus' },
+  comp: { label: 'Compressor', group: 'block', component: 'Compressor' },
+  delay: { label: 'Delay', group: 'block', component: 'Delay' },
+  drive: { label: 'Drive', group: 'block', component: 'Drive' },
+  enhancer: { label: 'Enhancer', group: 'block', component: 'Enhancer' },
+  filter: { label: 'Filter', group: 'block', component: 'Filter' },
+  flanger: { label: 'Flanger', group: 'block', component: 'Flanger' },
+  formant: { label: 'Formant', group: 'block', component: 'Formant' },
+  gate: { label: 'Gate Expander', group: 'block', component: 'GateExpander' },
+  geq: { label: 'Graphic EQ', group: 'block', component: 'GraphicEQ' },
+  looper: { label: 'Looper', group: 'block', component: 'Looper' },
+  megatap: { label: 'Megatap Delay', group: 'block', component: 'MegaTap' },
+  mixer: { label: 'Mixer', group: 'block', component: 'Mixer' },
+  multicomp: { label: 'Multiband Comp', group: 'block', component: 'MultibandComp' },
+  multiplexer: { label: 'Multiplexer', group: 'block', component: 'Multiplexer' },
+  multitap: { label: 'Multitap Delay', group: 'block' },
+  peq: { label: 'Parametric EQ', group: 'block', component: 'ParametricEQ' },
+  phaser: { label: 'Phaser', group: 'block', component: 'Phaser' },
+  pitch: { label: 'Pitch', group: 'block', component: 'Pitch' },
+  plex: { label: 'Plex Delay', group: 'block', component: 'PlexDelay' },
+  resonator: { label: 'Resonator', group: 'block', component: 'Resonator' },
+  reverb: { label: 'Reverb', group: 'block', component: 'Reverb' },
+  ringmod: { label: 'Ring Modulator', group: 'block', component: 'RingMod' },
+  rotary: { label: 'Rotary', group: 'block', component: 'Rotary' },
+  synth: { label: 'Synth', group: 'block', component: 'Synth' },
+  tentap: { label: 'Ten-Tap Delay', group: 'block', component: 'TenTapDelay' },
+  tremolo: { label: 'Tremolo/Panner', group: 'block', component: 'PanTrem' },
+  volume: { label: 'Volume/Pan', group: 'block', component: 'VolPan' },
+  wah: { label: 'Wah', group: 'block', component: 'Wah' }
+};
+
+/**
+ * Irregular editor component → Quick Build label terms. Everything else expands by splitting CamelCase
+ * (GateExpander → Gate Expander, GraphicEQ → Graphic EQ). Kept in the source so the table and the frozen
+ * component fixture are checked against ONE documented expansion.
+ */
+const EDITOR_LABEL_IRREGULAR: Record<string, string> = {
+  Input1: 'Input',
+  Output1: 'Output',
+  FeedbackReturn: 'Return',
+  FeedbackSend: 'Send',
+  MegaTap: 'Megatap Delay',
+  RingMod: 'Ring Modulator',
+  TenTapDelay: 'Ten-Tap Delay',
+  PanTrem: 'Tremolo/Panner',
+  VolPan: 'Volume/Pan'
+};
+
+/** The documented expansion of an editor `<BlockIcon name>` into its Quick Build label. */
+export function editorLabelFromComponent(component: string): string {
+  const irregular = EDITOR_LABEL_IRREGULAR[component];
+  if (irregular) return irregular;
+  const words = component.match(/[A-Z]+(?![a-z])|[A-Z][a-z0-9]*/g);
+  return (words ?? [component]).join(' ');
+}
+
+/** Slugs whose label came from the roster name instead of the editor XML (see EDITOR_BLOCK_LABELS). */
+const ROSTER_SOURCED_LABELS = new Set<string>(['multitap']);
+
+/** Locale-independent sort key: lowercase, punctuation/spaces stripped (stable across machines). */
+export function rosterSortKey(label: string): string {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** The Quick Build key of one label: the FX loop pair sorts as one `Feedback*` group. */
+function labelSortKey(label: string, group: RosterGroup): string {
+  const key = rosterSortKey(label);
+  return group === 'loop' ? `feedback${key}` : key;
+}
+
+export interface EffectRosterRow {
+  slug: string;
+  name: string;
+  page: number;
+  /** The *-Edit Quick Build label. */
+  label: string;
+  /** Locale-independent sort key of `label` (the FX loop pair is prefixed with `feedback`). */
+  sortKey: string;
+  group: RosterGroup;
+  /** Whether `label` came from the editor configs or fell back to the roster name. */
+  labelSource: 'editor' | 'roster';
+  /** The family's addressable instance count (`blockInstances`). */
+  instances: number;
+}
+
+/** Full placeable-block roster from the authoritative base table, sorted by display name. The legacy
+ *  `{slug,name,page}` shape is unchanged; the Quick Build fields are additive. */
+export function effectRoster(): EffectRosterRow[] {
   return Object.entries(EFFECT_BASES)
     .map(([id, base]) => ({ slug: BASE_SLUG[base] ?? base.toLowerCase(), name: PRETTY_NAME[base] ?? base, page: Number(id) }))
     .filter((e) => !!e.slug)
+    .map((row) => {
+      const entry = EDITOR_BLOCK_LABELS[row.slug];
+      const label = entry?.label ?? row.name;
+      const group: RosterGroup = entry?.group ?? 'block';
+      return {
+        ...row,
+        label,
+        sortKey: labelSortKey(label, group),
+        group,
+        labelSource: entry && !ROSTER_SOURCED_LABELS.has(row.slug) ? 'editor' as const : 'roster' as const,
+        instances: blockInstances(row.slug)
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

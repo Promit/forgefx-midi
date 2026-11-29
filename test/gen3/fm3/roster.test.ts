@@ -8,7 +8,15 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { effectRoster, blockRefForEid, slugForEffectId, blockInstances } from '../../../src/devices/gen3/roster.js';
+import {
+  EDITOR_BLOCK_LABELS,
+  blockRefForEid,
+  blockInstances,
+  editorLabelFromComponent,
+  effectRoster,
+  rosterSortKey,
+  slugForEffectId,
+} from '../../../src/devices/gen3/roster.js';
 import { listBlockTypes, swapBlockType } from '../../../src/devices/gen3/presetAuthor.js';
 import {
   decodeGen3PresetDump,
@@ -26,16 +34,82 @@ interface RosterFixture {
   instances: Record<string, number>;
 }
 
-export const FM3_ROSTER_CASE_COUNT = 6;
+export const FM3_ROSTER_CASE_COUNT = 11;
 
 export function runGen3RosterTests(): void {
   const exp = JSON.parse(readFileSync(join(FIXTURES, 'roster.expected.json'), 'utf8')) as RosterFixture;
   const fail = (msg: string): never => { throw new Error(`[gen3/roster] ${msg}`); };
 
   const roster = effectRoster();
-  if (JSON.stringify(roster) !== JSON.stringify(exp.roster)) {
-    const got = JSON.stringify(roster).slice(0, 200);
-    fail(`effectRoster() diverged from server golden: ${got}…`);
+  // The legacy projection stays byte-identical to the frozen server golden; the Quick Build fields are
+  // additive on the row.
+  const legacy = roster.map(({ slug, name, page }) => ({ slug, name, page }));
+  if (JSON.stringify(legacy) !== JSON.stringify(exp.roster)) {
+    const got = JSON.stringify(legacy).slice(0, 200);
+    fail(`effectRoster() legacy projection diverged from server golden: ${got}…`);
+  }
+
+  // Quick Build labels: every roster slug has an explicit editor label (no string matching), no label or
+  // sort key collides, and the label source is marked for the one roster fallback.
+  for (const row of roster) {
+    const entry = EDITOR_BLOCK_LABELS[row.slug];
+    if (!entry) fail(`roster slug '${row.slug}' has no EDITOR_BLOCK_LABELS entry`);
+    if (row.label !== entry!.label || row.group !== entry!.group) fail(`row '${row.slug}' label/group diverged from the table`);
+    if (!row.sortKey || row.sortKey !== rosterSortKey(row.label) && row.group !== 'loop') fail(`row '${row.slug}' has a bad sortKey`);
+  }
+  const tableOnly = Object.keys(EDITOR_BLOCK_LABELS).filter((slug) => !roster.some((row) => row.slug === slug));
+  if (tableOnly.length) fail(`EDITOR_BLOCK_LABELS has non-roster slugs: ${tableOnly.join(',')}`);
+  const labels = roster.map((row) => row.label.toLowerCase());
+  if (new Set(labels).size !== labels.length) fail('two roster rows share a Quick Build label');
+  const keys = roster.map((row) => row.sortKey);
+  if (new Set(keys).size !== keys.length) fail('two roster rows share a Quick Build sort key');
+  const sources = roster.filter((row) => row.labelSource === 'roster').map((row) => row.slug);
+  if (sources.join(',') !== 'multitap') fail(`unexpected roster-sourced labels: ${sources.join(',')}`);
+  if (roster.some((row) => row.instances !== blockInstances(row.slug))) fail('row.instances diverged from blockInstances');
+  if (rosterSortKey('M-Comp / PanTrm!') !== 'mcomppantrm') fail('rosterSortKey is not lowercase/punctuation-stripped');
+  // The Axis order module mirrors this rule as quickBuildSortKey; both suites pin the same expected strings.
+  const sortKeyCases: Array<[string, string]> = [
+    ['Tremolo/Panner', 'tremolopanner'],
+    ['Ten-Tap Delay', 'tentapdelay'],
+    ['Ring Modulator', 'ringmodulator'],
+    ['Volume/Pan', 'volumepan'],
+    ['Multiband Comp', 'multibandcomp'],
+    ['Parametric EQ', 'parametriceq'],
+    ['Gate Expander', 'gateexpander'],
+    ['Input USB', 'inputusb']
+  ];
+  for (const [label, key] of sortKeyCases) {
+    if (rosterSortKey(label) !== key) fail(`rosterSortKey('${label}') = '${rosterSortKey(label)}', expected '${key}'`);
+  }
+
+  // Frozen editor <BlockIcon name> sets: the independent source of the editor labels. Every editor-sourced
+  // row's component must exist in all three configs and its label must be the documented expansion — a
+  // typo'd label ("Gate Expandr") or a stale component fails here instead of matching the same table.
+  const frozen = JSON.parse(readFileSync(join(FIXTURES, '../../fixtures/editor-block-labels.expected.json'), 'utf8')) as Record<string, string[] | string>;
+  const devices = ['fm3', 'fm9', 'axe-fx-iii'] as const;
+  const sets = Object.fromEntries(devices.map((device) => [device, new Set(frozen[device] as string[])])) as Record<(typeof devices)[number], Set<string>>;
+  for (const device of devices) {
+    if (!sets[device].has('GateExpander')) fail(`editor fixture for ${device} is missing a known BlockIcon`);
+  }
+  const expansions: Array<[string, string]> = [
+    ['GateExpander', 'Gate Expander'], ['GraphicEQ', 'Graphic EQ'], ['MultibandComp', 'Multiband Comp'],
+    ['ParametricEQ', 'Parametric EQ'], ['PlexDelay', 'Plex Delay'], ['TenTapDelay', 'Ten-Tap Delay'],
+    ['RingMod', 'Ring Modulator'], ['VolPan', 'Volume/Pan'], ['PanTrem', 'Tremolo/Panner'],
+    ['FeedbackSend', 'Send'], ['FeedbackReturn', 'Return'], ['Input1', 'Input'], ['Output1', 'Output'],
+    ['Amp', 'Amp'], ['Multiplexer', 'Multiplexer']
+  ];
+  for (const [component, label] of expansions) {
+    if (editorLabelFromComponent(component) !== label) fail(`editorLabelFromComponent('${component}') = '${editorLabelFromComponent(component)}', expected '${label}'`);
+  }
+  for (const [slug, entry] of Object.entries(EDITOR_BLOCK_LABELS)) {
+    const row = roster.find((candidate) => candidate.slug === slug)!;
+    if (row.labelSource === 'editor') {
+      if (!entry.component) fail(`'${slug}' is editor-sourced but has no editor component`);
+      for (const device of devices) if (!sets[device].has(entry.component!)) fail(`'${slug}' component '${entry.component}' is not a ${device} BlockIcon`);
+      if (row.label !== editorLabelFromComponent(entry.component!)) fail(`'${slug}' label '${row.label}' is not the expansion of '${entry.component}'`);
+    } else if (entry.component) {
+      fail(`'${slug}' is roster-sourced but names an editor component`);
+    }
   }
 
   for (let eid = 0; eid <= 200; eid++) {
