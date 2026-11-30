@@ -1,0 +1,30 @@
+{
+  "//": "Frozen <BlockIcon name> sets from the editor __components.xml (FM3-Edit 1.07.15, FM9-Edit 1.03.22, Axe-Edit III). Do not regenerate from the roster: this is the independent source the roster's Quick Build labels are checked against.",
+  "fm3": [
+    "shunt", "Amp", "Cab", "Chorus", "Compressor", "Crossover", "Delay", "Drive", "Enhancer",
+    "FeedbackSend", "FeedbackReturn", "Filter", "Flanger", "Formant", "GateExpander", "Global",
+    "GraphicEQ", "IRPlayer", "MegaTap", "MidiBlock", "Mixer", "MultibandComp", "MultiDelay",
+    "Multiplexer", "ParametricEQ", "Perform", "Phaser", "Pitch", "PlexDelay", "Resonator",
+    "Reverb", "RingMod", "Rotary", "RTA", "Synth", "TenTapDelay", "ToneMatch", "Vocoder",
+    "VolPan", "PanTrem", "Wah", "Looper", "Input1", "Input2", "Input3", "Input4", "InputUSB",
+    "Output1", "Output2", "Output3", "Output4", "Controllers"
+  ],
+  "fm9": [
+    "shunt", "Amp", "Cab", "Chorus", "Compressor", "Crossover", "Delay", "Drive", "Enhancer",
+    "FeedbackSend", "FeedbackReturn", "Filter", "Flanger", "Formant", "GateExpander", "Global",
+    "GraphicEQ", "IRPlayer", "MegaTap", "MidiBlock", "Mixer", "MultibandComp", "MultiDelay",
+    "Multiplexer", "ParametricEQ", "Perform", "Phaser", "Pitch", "PlexDelay", "Resonator",
+    "Reverb", "RingMod", "Rotary", "RTA", "Synth", "TenTapDelay", "ToneMatch", "Vocoder",
+    "VolPan", "PanTrem", "Wah", "Looper", "Input1", "Input2", "Input3", "Input4", "InputUSB",
+    "Output1", "Output2", "Output3", "Output4", "Controllers"
+  ],
+  "axe-fx-iii": [
+    "shunt", "Amp", "Cab", "Chorus", "Compressor", "Crossover", "Delay", "Drive", "DynamicDist",
+    "Enhancer", "FeedbackSend", "FeedbackReturn", "Filter", "Flanger", "Formant", "GateExpander",
+    "Global", "GraphicEQ", "IRPlayer", "MegaTap", "MidiBlock", "Mixer", "MultibandComp",
+    "MultiDelay", "Multiplexer", "NAMPlayer", "ParametricEQ", "Perform", "Phaser", "Pitch",
+    "PlexDelay", "Resonator", "Reverb", "RingMod", "Rotary", "RTA", "Synth", "TenTapDelay",
+    "ToneMatch", "Vocoder", "VolPan", "PanTrem", "Wah", "Looper", "Input1", "Input2", "Input3",
+    "Input4", "InputUSB", "Output1", "Output2", "Output3", "Output4", "Controllers"
+  ]
+}

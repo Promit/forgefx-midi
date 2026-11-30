@@ -14,3 +14,4 @@
 // at module load — Axis Browser Direct bundles these codecs).
 
 export { VERSION } from './version.js';
+export * from './editorGeometry.js';

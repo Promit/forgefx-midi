@@ -151,15 +151,24 @@ export type { Gen3ValidationResult } from './presetValidate.js';
 
 // Block visuals (read-only graph displays) resolved against each device's own catalog.
 export { blockVisuals, gen3VisualModel, hasBlockVisuals } from './visuals.js';
+// The device's discrete-ordinal bound for a param symbol (the float-row selector's second admission path).
+export { discreteCount } from './discreteCount.js';
 export {
   graphSlotKey,
   stampGraphKeys,
   layoutParamIds,
   resolveBlockVisuals,
+  eqShapeForLabel,
+  slopeDbPerOctFromLabel,
+  estimatedBandCenters,
   DYNAMICS_CURVE_ROLES,
 } from '../../visuals.js';
 export type {
   BlockVisual,
+  EqShape,
+  EqSide,
+  VisualEqBand,
+  VisualEqEnable,
   ResolveVisualsOptions,
   VisualKind,
   VisualKey,

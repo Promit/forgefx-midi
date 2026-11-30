@@ -210,7 +210,8 @@ function checkSynthTracking(dev: string, L: DeviceEditorLayouts, want: Partial<E
     widget: 'dropdown', rawWidget: 'dropdown1Tight', ...want,
   }]);
   for (const p of pages) {
-    const got = JSON.stringify(p.pageControls);
+    // `ord` is the WP10 document ordinal; the golden pins the source control itself.
+    const got = JSON.stringify(p.pageControls?.map(({ ord: _ord, ...rest }) => rest));
     if (got !== exp) fail(`${dev}.SYNTH/${p.name}: ${got} (expected ${exp})`);
   }
 }

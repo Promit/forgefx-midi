@@ -35,6 +35,8 @@ export {
   type Fm9EffectAddressing,
 } from './effectIds.js';
 export { FM9_LAYOUTS } from './layouts.generated.js';
+export { FM9_EDITOR_GEOMETRY } from './editorGeometry.generated.js';
+export * from '../../editorGeometry.js';
 export {
   normalizeWidget,
   EDITOR_WIDGET_KINDS,
@@ -47,6 +49,7 @@ export {
   type EditorLayoutRow,
   type EditorLayoutControl,
   type EditorControlPlacement,
+  type EditorControlSpan,
   type EditorCrossBlockRef,
   type EditorCrossToken,
   type CrossBlockRefKey,
